@@ -1,0 +1,15 @@
+﻿[Unit]
+Description=Telegram DevOps Orchestrator Daemon
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+
+[Service]
+Type=simple
+User=devvaaicoder
+WorkingDirectory=/home/devvaaicoder/dev/devops-orchestrator
+ExecStart=/home/devvaaicoder/dev/devops-orchestrator/.venv-linux/bin/python src/orchestrator.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

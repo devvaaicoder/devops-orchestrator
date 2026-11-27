@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+state.json
+daemon.lock
+orchestrator.log
+.venv-linux/
+.venv-win/

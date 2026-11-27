@@ -1,0 +1,68 @@
+﻿default_repo: xrv-tech
+
+limits:
+  disk_warn_gb: 5.0
+  disk_reject_gb: 3.0
+  job_timeout_sec: 1200
+  max_changed_files: 25
+  message_expiry_sec: 300
+  confirm_expiry_sec: 120
+  max_aider_retries: 2
+
+repos:
+  clubsnight-fullstack:
+    mode: maintenance
+    path:
+      linux: ~/dev/clubsnight-fullstack
+      windows: C:\dev\clubsnight-fullstack
+    wrangler_dir: .
+    gate:
+      - npm run check
+      - node --test backend/tests/worker-wallet.test.js
+      - npm run build
+    staging_env: staging
+    d1_prod: clubsnight-db-v2
+    d1_staging: clubsnight-db-staging
+    health_url: https://clubsnight.my.id/api/system/health-matrix
+    render_hook_env: RENDER_DEPLOY_HOOK_CLUBSNIGHT
+    render_health_url: https://clubsnight-api.onrender.com/health
+    protected:
+      - wrangler.toml
+      - .aiderignore
+      - .github/**
+      - tests/**
+      - backend/tests/**
+
+  xrv-tech:
+    mode: full
+    path:
+      linux: ~/dev/xrv-tech
+      windows: C:\dev\xrv-tech
+    wrangler_dir: apps/api
+    gate:
+      - npm run check --workspaces --if-present
+      - npm test --workspaces --if-present
+      - npm run build --workspaces --if-present
+    workspaces:
+      web: apps/web
+      api: apps/api
+      shared: packages/shared
+    staging_env: staging
+    d1_prod: xrv-tech-db
+    d1_staging: xrv-tech-db-staging
+    health_url: https://xrv-tech.workers.dev/api/health
+    protected:
+      - wrangler.toml
+      - apps/api/wrangler.toml
+      - .aiderignore
+      - .github/**
+      - tests/**
+
+tools:
+  starnet:
+    remote: https://github.com/androoAGI/starnet.git
+    role: read-only
+    clone: blobless
+    path:
+      linux: ~/dev/tools/starnet
+    run: node sidecar/index.js
