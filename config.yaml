@@ -54,10 +54,10 @@ repos:
       - /api/auth
     self_heal:
       enabled: true
-      poll_interval_sec: 300
+      poll_interval_sec: 120
       auto_deploy: true
-      cooldown_sec: 21600
-      max_daily_heals: 3
+      cooldown_sec: 3600
+      max_daily_heals: 12
       d1_table: client_errors
     team_schedule:
       enabled: true
