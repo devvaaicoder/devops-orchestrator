@@ -118,17 +118,33 @@ def fetch_new_errors(repo_cfg: dict, os_name: str, since_ts: str) -> tuple[bool,
 
 def check_endpoints_health(repo_cfg: dict) -> list[str]:
     alerts = []
+    dns_failures = 0
+    checked = 0
     for label, key in (("Worker", "health_url"), ("Render Elixir", "render_health_url")):
         url = repo_cfg.get(key, "")
         if not url:
             continue
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "clubsnight-healthcheck/1.0"})
-            with urllib.request.urlopen(req, timeout=12) as r:
-                if r.status != 200:
-                    alerts.append(f"{label} ({url}) HTTP {r.status}")
-        except Exception as e:
-            alerts.append(f"{label} ({url}) UNREACHABLE: {e}")
+        checked += 1
+        last_err = None
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "clubsnight-healthcheck/1.0"})
+                with urllib.request.urlopen(req, timeout=18) as r:
+                    if r.status == 200:
+                        last_err = None
+                        break
+                    last_err = f"HTTP {r.status}"
+            except Exception as e:
+                last_err = str(e)
+            if attempt == 0:
+                time.sleep(3)
+        if last_err:
+            if "Errno -2" in last_err or "Errno -3" in last_err or "Name or service not known" in last_err:
+                dns_failures += 1
+            alerts.append(f"{label} ({url}) UNREACHABLE: {last_err}")
+    # If all endpoints fail with local DNS error, laptop internet/hotspot is down (not server outage)
+    if checked > 0 and dns_failures == checked:
+        return []
     return alerts
 
 
