@@ -1,8 +1,8 @@
-﻿default_repo: xrv-tech
+﻿default_repo: clubsnight-fullstack
 
 limits:
   disk_warn_gb: 5.0
-  disk_reject_gb: 3.0
+  disk_reject_gb: 1.5
   job_timeout_sec: 1200
   max_changed_files: 25
   message_expiry_sec: 300
@@ -11,27 +11,83 @@ limits:
 
 repos:
   clubsnight-fullstack:
-    mode: maintenance
+    mode: full
     path:
       linux: ~/dev/clubsnight-fullstack
       windows: C:\dev\clubsnight-fullstack
-    wrangler_dir: .
+    wrangler_dir: backend
     gate:
       - npm run check
       - node --test backend/tests/worker-wallet.test.js
       - npm run build
-    staging_env: staging
+    staging_env: ""
     d1_prod: clubsnight-db-v2
     d1_staging: clubsnight-db-staging
-    health_url: https://clubsnight.my.id/api/system/health-matrix
+    health_url: https://clubsnight-fullstack.clubsnight.workers.dev/api/health
     render_hook_env: RENDER_DEPLOY_HOOK_CLUBSNIGHT
     render_health_url: https://clubsnight-api.onrender.com/health
     protected:
       - wrangler.toml
+      - backend/wrangler.toml
       - .aiderignore
       - .github/**
       - tests/**
       - backend/tests/**
+      - backend/lib/**
+      - backend/mix.exs
+      - backend/Dockerfile
+      - login.html
+    protected_code_patterns:
+      - signSessionToken
+      - verifySessionToken
+      - verifyWorkerAssertion
+      - auth_lockouts
+      - WORKER_ASSERTION_SECRET
+      - ADMIN_SECRET_TOKEN
+      - OWNER_TELEGRAM_IDS
+      - ADMIN_QC_TELEGRAM_IDS
+      - /api/session/exchange
+      - /api/session/guest
+      - /api/verify-auth
+      - /api/dev/test-session
+      - /api/talent/login
+      - /api/auth
+    self_heal:
+      enabled: true
+      poll_interval_sec: 300
+      auto_deploy: true
+      cooldown_sec: 21600
+      max_daily_heals: 3
+      d1_table: client_errors
+    team_schedule:
+      enabled: true
+      timezone_offset_hours: 7
+      jobs:
+        - id: saka_morning_backend
+          agent: saka
+          cadence: daily
+          time: "09:00"
+          mode: audit
+          task: "Audit 24h D1 client_errors, Worker/Render health, dan cek potensi bottleneck/error handling di backend/worker.js (read-only report)."
+        - id: luicy_midday_seo
+          agent: luicy
+          cadence: daily
+          time: "13:00"
+          mode: seo_preview
+          task: "Audit dan perbarui jika perlu public/sitemap.xml, public/robots.txt, dan meta SEO artikel.html sesuai struktur halaman terbaru."
+        - id: dewa_evening_qc
+          agent: dewa
+          cadence: daily
+          time: "17:00"
+          mode: qc
+          task: "Jalankan quality gate (check, test, build) dan audit security/layout pada commit terbaru main (read-only)."
+        - id: jamal_weekly_maint
+          agent: jamal
+          cadence: weekly
+          weekday: sun
+          time: "03:00"
+          mode: maint
+          task: "Bersihkan branch agent/* yang sudah merged, cek disk, dan kirim ringkasan kesehatan mingguan."
 
   xrv-tech:
     mode: full

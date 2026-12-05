@@ -8,6 +8,7 @@ from system_guard import redact_secrets
 
 def run_shell(cmd: str, cwd: Path, timeout: int = 600, extra_env: dict | None = None) -> tuple[int, str]:
     env = os.environ.copy()
+    env.setdefault("NODE_OPTIONS", "--dns-result-order=ipv4first")
     if extra_env:
         env.update(extra_env)
     try:
@@ -31,7 +32,11 @@ def get_changed_files(repo_path: Path) -> list[str]:
 
 
 def check_protected_and_limits(
-    repo_path: Path, protected_patterns: list[str], max_files: int, prefix_scope: str | None = None
+    repo_path: Path,
+    protected_patterns: list[str],
+    max_files: int,
+    prefix_scope: str | None = None,
+    protected_code_patterns: list[str] | None = None,
 ) -> tuple[bool, str]:
     changed = get_changed_files(repo_path)
     if len(changed) > max_files:
@@ -47,6 +52,14 @@ def check_protected_and_limits(
             _, pkg_diff = run_shell(f'git diff main...HEAD -- "{f}"', repo_path, timeout=30)
             if '"scripts"' in pkg_diff:
                 return False, f"Blok `scripts` di `{f}` dilarang diubah agen."
+
+    if protected_code_patterns:
+        _, full_diff = run_shell("git diff -U5 main...HEAD", repo_path, timeout=30)
+        _, wt_diff = run_shell("git diff -U5", repo_path, timeout=30)
+        combined = f"{full_diff}\n{wt_diff}"
+        for sym in protected_code_patterns:
+            if re.search(re.escape(sym), combined):
+                return False, f"Kode kritis (Auth/Session) terkunci — diff menyentuh `{sym}`."
 
     _, test_diff = run_shell("git diff main...HEAD -- '*test*'", repo_path, timeout=30)
     added_skips = len(re.findall(r"^\+.*\b(it|test|describe)\.skip\b", test_diff, re.MULTILINE))

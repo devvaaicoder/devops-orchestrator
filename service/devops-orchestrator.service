@@ -5,9 +5,9 @@ Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple
-User=devvaaicoder
-WorkingDirectory=/home/devvaaicoder/dev/devops-orchestrator
-ExecStart=/home/devvaaicoder/dev/devops-orchestrator/.venv-linux/bin/python src/orchestrator.py
+User=xravva
+WorkingDirectory=/home/xravva/dev/devops-orchestrator
+ExecStart=/home/xravva/dev/devops-orchestrator/.venv-linux/bin/python src/orchestrator.py
 Restart=always
 RestartSec=5
 

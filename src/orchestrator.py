@@ -1,4 +1,5 @@
-﻿import json
+from desk_emitter import emit_desk
+import json
 import os
 import re
 import subprocess
@@ -13,6 +14,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml
 
 from ops import (
+    discover_repos,
+    get_repo_cfg,
+    op_newrepo,
+    op_commit,
+    op_push,
+    op_saka_task,
+    op_luicy_task,
+    op_dewa_qc,
     get_confirm_summary,
     get_latest_migration_sql,
     op_deploy,
@@ -33,6 +42,8 @@ from system_guard import (
     trigger_os_reboot,
     weekly_cleanup,
 )
+from self_heal import heal_error_group, run_self_heal_cycle, self_heal_loop
+from team_scheduler import format_schedule_status, run_scheduled_job, team_schedule_loop
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATE_FILE = BASE_DIR / "state.json"
@@ -97,35 +108,57 @@ def tg_call(method: str, payload: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def send_tg(text: str, buttons: list[list[dict]] | None = None):
+def send_tg(text: str, buttons: list[list[dict]] | None = None) -> dict:
     payload: dict = {"chat_id": ALLOWED_CHAT_ID, "text": redact_secrets(text)[:4000]}
     if buttons:
         payload["reply_markup"] = {"inline_keyboard": buttons}
     try:
-        tg_call("sendMessage", payload)
+        return tg_call("sendMessage", payload)
     except Exception as e:
         log_msg(f"TG send error: {e}")
+        return {}
 
 
-def request_confirmation(summary: str, action_type: str, payload: dict):
+def make_tg_logger(title: str):
+    res = send_tg(f"📡 **{title}**\n```\nMemulai Hermes...\n```")
+    msg_id = (res or {}).get("result", {}).get("message_id")
+    def _on_log(chunk: str):
+        if not msg_id:
+            return
+        tail = (chunk or "").strip()[-2400:]
+        if not tail:
+            return
+        try:
+            tg_call("editMessageText", {
+                "chat_id": ALLOWED_CHAT_ID,
+                "message_id": msg_id,
+                "text": f"📡 {title} (Live Logs)\n\n{tail}",
+            })
+        except Exception:
+            pass
+    return _on_log
+
+def request_confirmation(summary: str, action_type: str, payload: dict, expiry_sec: int | None = None):
+    ttl = int(expiry_sec or CFG["limits"]["confirm_expiry_sec"])
     token = uuid.uuid4().hex[:8]
     PENDING_CONFIRMS[token] = {
         "action": action_type,
         "payload": payload,
-        "expires_at": time.time() + CFG["limits"]["confirm_expiry_sec"],
+        "expires_at": time.time() + ttl,
     }
     buttons = [[
         {"text": "✅ Ya, Jalankan", "callback_data": f"ok:{token}"},
         {"text": "❌ Batal", "callback_data": f"no:{token}"},
     ]]
-    send_tg(f"{summary}\n\n⏳ Konfirmasi berlaku 2 menit.", buttons=buttons)
+    mins = max(1, ttl // 60)
+    send_tg(f"{summary}\n\n⏳ Konfirmasi berlaku {mins} menit.", buttons=buttons)
 
 
 def execute_action(action: str, payload: dict, state: dict):
     global CURRENT_JOB
     os_name = current_os()
     repo_name = payload.get("repo", state["active_repo"])
-    repo_cfg = CFG["repos"][repo_name]
+    repo_cfg = get_repo_cfg(repo_name, CFG, os_name) or CFG["repos"][CFG["default_repo"]]
 
     if not JOB_LOCK.acquire(blocking=False):
         send_tg(f"⏳ Masih ada job jalan: `{CURRENT_JOB}`. Tunggu selesai atau `/cancel`.")
@@ -150,6 +183,12 @@ def execute_action(action: str, payload: dict, state: dict):
                 if state.get("model_tier") == "paid"
                 else os.getenv("AGENT_MODEL_FREE", "openai/free-coder")
             )
+            tier = "PAID" if state.get("model_tier") == "paid" else "FREE"
+            emit_desk(agentId="all", status="meeting", project=repo_name, tier=tier, model=model_name, task=f"Briefing /{action}: {payload['instruction'][:40]}", lastTool="meeting", log=f"Briefing tim untuk /{action}")
+            import time; time.sleep(3)
+            emit_desk(agentId="jamal", status="coding", project=repo_name, tier=tier, model=model_name, task=payload["instruction"][:64], lastTool="hermes", log=f"JAMAL mulai coding /{action}")
+            emit_desk(agentId="saka", status="thinking", project=repo_name, tier=tier, model=model_name, task=f"Cek arsitektur & API {repo_name}", lastTool="arch_check", log="SAKA mengecek dampak backend")
+            emit_desk(agentId="dewa", status="thinking", project=repo_name, tier=tier, model=model_name, task="Siap audit security & layout", lastTool="qc_standby", log="DEWA menyiapkan quality gate")
             res = run_aider_task(
                 repo_name=repo_name,
                 repo_cfg=repo_cfg,
@@ -160,6 +199,7 @@ def execute_action(action: str, payload: dict, state: dict):
                 prefix_scope=payload.get("scope"),
                 include_shared=payload.get("include_shared", False),
                 skip_dep_check=payload.get("skip_dep_check", False),
+                on_log=make_tg_logger(f"Hermes /{action} · {repo_name}"),
             )
             if res.get("need_dep_confirm"):
                 payload["skip_dep_check"] = True
@@ -167,11 +207,34 @@ def execute_action(action: str, payload: dict, state: dict):
             else:
                 send_tg(res["msg"])
 
+        elif action == "saka":
+            model_name = os.getenv("AGENT_MODEL_PAID", "openai/hermes-3") if state.get("model_tier") == "paid" else os.getenv("AGENT_MODEL_FREE", "openai/free-coder")
+            emit_desk(agentId="saka", status="coding", project=repo_name, model=model_name, task=payload["instruction"][:64], lastTool="hermes", log=f"SAKA mengerjakan: {payload['instruction'][:40]}")
+            _, msg = op_saka_task(repo_name, repo_cfg, os_name, payload["instruction"], CFG["limits"], model_name, on_log=make_tg_logger(f"SAKA · {repo_name}"))
+            send_tg(msg)
+        elif action == "luicy":
+            model_name = os.getenv("AGENT_MODEL_PAID", "openai/hermes-3") if state.get("model_tier") == "paid" else os.getenv("AGENT_MODEL_FREE", "openai/free-coder")
+            all_repos = discover_repos(CFG, os_name)
+            emit_desk(agentId="luicy", status="coding", project=repo_name, model=model_name, task=payload["instruction"][:64], lastTool="claude-seo", log=f"LUICY optimasi SEO {repo_name}")
+            _, msg = op_luicy_task(repo_name, repo_cfg, all_repos, os_name, payload["instruction"], CFG["limits"], model_name, on_log=make_tg_logger(f"LUICY SEO · {repo_name}"))
+            send_tg(msg)
+        elif action == "newrepo":
+            _, msg = op_newrepo(payload["name"], payload.get("desc", ""), os_name, on_log=make_tg_logger(f"NewRepo · {payload['name']}"))
+            send_tg(msg)
+        elif action == "commit":
+            _, msg = op_commit(repo_name, repo_cfg, os_name, payload.get("message", ""))
+            send_tg(msg)
+        elif action == "push":
+            _, msg = op_push(repo_name, repo_cfg, os_name)
+            send_tg(msg)
         elif action == "merge":
             _, msg = op_merge(repo_name, repo_cfg, os_name)
             send_tg(msg)
         elif action == "deploy":
-            _, msg = op_deploy(repo_name, repo_cfg, os_name)
+            emit_desk(agentId="saka", status="deploying", project=repo_name, task=f"Deploy {repo_name}", lastTool="wrangler", log=f"Deploying {repo_name} ke Cloudflare...")
+            ok, msg = op_deploy(repo_name, repo_cfg, os_name)
+            if not ok:
+                emit_desk(status="error", project=repo_name, task="Deploy gagal!", lastTool="wrangler", log=f"Error deploy {repo_name}")
             send_tg(msg)
         elif action == "migrate":
             _, msg = op_migrate(repo_name, repo_cfg, os_name)
@@ -185,7 +248,29 @@ def execute_action(action: str, payload: dict, state: dict):
         elif action == "boot":
             _, msg = trigger_os_reboot(payload["target_os"])
             send_tg(msg)
+        elif action == "qc":
+            model_name = os.getenv("AGENT_MODEL_PAID", "openai/hermes-3") if state.get("model_tier") == "paid" else os.getenv("AGENT_MODEL_FREE", "openai/free-coder")
+            ok_q, q_out = op_dewa_qc(repo_name, repo_cfg, os_name, CFG["limits"], model_name, context_summary="Manual /qc audit")
+            send_tg(f"{'✅ DEWA QC PASS' if ok_q else '🛑 DEWA QC FAIL'} [{repo_name}]:\n{q_out}")
+        elif action == "self_heal":
+            model_name = os.getenv("AGENT_MODEL_PAID", "openai/hermes-3") if state.get("model_tier") == "paid" else os.getenv("AGENT_MODEL_FREE", "openai/free-coder")
+            heal_error_group(
+                repo_name=repo_name,
+                repo_cfg=repo_cfg,
+                limits=CFG["limits"],
+                os_name=os_name,
+                model_name=model_name,
+                category=payload["category"],
+                owner_agent=payload["owner_agent"],
+                errors=payload["errors"],
+                auto_deploy=bool(payload.get("auto_deploy", True)),
+                send_tg_fn=send_tg,
+            )
+    except Exception as e:
+        emit_desk(status="error", project=repo_name, task=str(e)[:60], lastTool=action, log=f"Exception: {e}")
+        raise
     finally:
+        emit_desk(agentId="all", status="idle", project=repo_name, task="Menunggu perintah dari Telegram...", lastTool="standby", log=f"Selesai /{action} ({repo_name})")
         CURRENT_JOB = None
         state["interrupted_job"] = None
         save_state(state)
@@ -195,7 +280,7 @@ def execute_action(action: str, payload: dict, state: dict):
 def handle_command(text: str, msg_ts: int, state: dict):
     os_name = current_os()
     repo_name = state["active_repo"]
-    repo_cfg = CFG["repos"][repo_name]
+    repo_cfg = get_repo_cfg(repo_name, CFG, os_name) or CFG["repos"][CFG["default_repo"]]
 
     age = time.time() - msg_ts
     if age > CFG["limits"]["message_expiry_sec"]:
@@ -207,16 +292,78 @@ def handle_command(text: str, msg_ts: int, state: dict):
     cmd = parts[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
 
-    if cmd == "/repo":
+    if cmd == "/repos":
+        all_repos = discover_repos(CFG, os_name)
+        lines = ["📂 **Daftar Repo Workspace (`~/dev`):**"]
+        for rname, rcfg in all_repos.items():
+            mark = "✅ " if rname == repo_name else "• "
+            tag = "dynamic" if rcfg.get("dynamic") else rcfg.get("mode", "full")
+            lines.append(f"{mark}`{rname}` ({tag})")
+        lines.append("\nPindah repo: `/use <nama_repo>`\nBuat repo baru: `/newrepo <nama_repo> [deskripsi]`")
+        send_tg("\n".join(lines))
+        return
+
+    if cmd in ("/repo", "/use"):
+        all_repos = discover_repos(CFG, os_name)
         if arg in CFG.get("tools", {}):
             send_tg(f"🚫 `{arg}` adalah tool read-only, bukan repo kelolaan.")
             return
-        if arg not in CFG["repos"]:
-            send_tg(f"Repo tersedia: {', '.join(CFG['repos'].keys())}\nAktif sekarang: `{repo_name}`")
+        if not arg or arg not in all_repos:
+            send_tg(f"Repo tersedia: {', '.join(all_repos.keys())}\nAktif sekarang: `{repo_name}`\nGunakan `/use <nama>` atau `/repos`.")
             return
         state["active_repo"] = arg
         save_state(state)
-        send_tg(f"📂 Repo aktif pindah ke `{arg}` (mode: `{CFG['repos'][arg]['mode']}`).")
+        send_tg(f"📂 Repo aktif pindah ke `{arg}` (mode: `{all_repos[arg]['mode']}`).")
+
+    elif cmd == "/saka":
+        if not arg:
+            send_tg("Format: `/saka <instruksi backend/arsitektur>`")
+            return
+        request_confirmation(
+            f"🏗️ **Approval SAKA (Backend Specialist)**\nRepo: `{repo_name}`\nInstruksi:\n`{arg}`",
+            "saka",
+            {"repo": repo_name, "instruction": arg},
+        )
+
+    elif cmd == "/jamal_seo_disabled":
+        if not arg:
+            send_tg("Format: `/luicy <instruksi SEO/sitemap/robots/artikel>` (atau `/seo ...`)")
+            return
+        request_confirmation(
+            f"🔎 **Approval LUICY (SEO & Content · Plugin: claude-seo)**\nRepo: `{repo_name}`\nGuard: Hanya file SEO/konten (core repo terkunci)\nInstruksi:\n`{arg}`",
+            "luicy",
+            {"repo": repo_name, "instruction": arg},
+        )
+
+    elif cmd == "/newrepo":
+        if not arg:
+            send_tg("Format: `/newrepo nama-website [deskripsi singkat]`")
+            return
+        p_new = arg.split(" ", 1)
+        new_name = p_new[0].strip()
+        new_desc = p_new[1].strip() if len(p_new) > 1 else ""
+        request_confirmation(
+            f"🆕 **Approval Buat Repo Baru**\nNama: `{new_name}`\nLokasi: `~/dev/{new_name}`\nDeskripsi: {new_desc or '-'}\nAksi: `git init`, scaffold website starter, & buat GitHub repo (jika `gh` aktif).",
+            "newrepo",
+            {"repo": repo_name, "name": new_name, "desc": new_desc},
+        )
+
+    elif cmd == "/commit":
+        if not arg:
+            send_tg("Format: `/commit pesan commit`")
+            return
+        request_confirmation(
+            f"📝 **Approval Commit**\nRepo: `{repo_name}`\nPesan: `{arg}`",
+            "commit",
+            {"repo": repo_name, "message": arg},
+        )
+
+    elif cmd == "/push":
+        request_confirmation(
+            f"🚀 **Approval Push ke Remote**\nRepo: `{repo_name}`\nPerintah: `git push -u origin HEAD`",
+            "push",
+            {"repo": repo_name},
+        )
 
     elif cmd == "/model":
         tier = arg.lower()
@@ -241,11 +388,11 @@ def handle_command(text: str, msg_ts: int, state: dict):
             scope = m.group(1).lower()
             include_shared = bool(m.group(2))
             arg = m.group(3).strip()
-        threading.Thread(
-            target=execute_action,
-            args=(cmd[1:], {"repo": repo_name, "instruction": arg, "scope": scope, "include_shared": include_shared}, state),
-            daemon=True,
-        ).start()
+        request_confirmation(
+            f"🛠️ **Approval JAMAL `{cmd}`**\nRepo: `{repo_name}`\nScope: `{scope or 'all'}`\nInstruksi:\n`{arg}`",
+            cmd[1:],
+            {"repo": repo_name, "instruction": arg, "scope": scope, "include_shared": include_shared},
+        )
 
     elif cmd in ("/merge", "/deploy", "/release", "/rollback"):
         summary = get_confirm_summary(repo_name, repo_cfg, os_name, cmd)
@@ -261,6 +408,77 @@ def handle_command(text: str, msg_ts: int, state: dict):
 
     elif cmd == "/health":
         send_tg(op_health(repo_name, repo_cfg, os_name))
+
+    elif cmd == "/heal":
+        target = arg if arg in CFG.get("repos", {}) else ("clubsnight-fullstack" if "clubsnight-fullstack" in CFG.get("repos", {}) else repo_name)
+        send_tg(f"🩺 Memeriksa error telemetry `{target}` (akan minta konfirmasi sebelum eksekusi)...")
+        def _run_heal():
+            res_msg = run_self_heal_cycle(
+                target, CFG, load_state(), save_state, send_tg, JOB_LOCK, os_name,
+                manual=True, request_confirm_fn=request_confirmation,
+            )
+            if "Menunggu konfirmasi" not in res_msg:
+                send_tg(res_msg)
+        threading.Thread(target=_run_heal, daemon=True).start()
+
+    elif cmd == "/watch":
+        sub = arg.lower()
+        if sub == "off":
+            state["heal_paused"] = True
+            save_state(state)
+            send_tg("⏸️ Auto self-heal watcher di-pause.")
+        elif sub == "on":
+            state["heal_paused"] = False
+            save_state(state)
+            send_tg("▶️ Auto self-heal watcher aktif kembali (poll tiap 5 menit).")
+        else:
+            paused = state.get("heal_paused", False)
+            daily = state.get("heal_daily") or {}
+            send_tg(
+                f"👁️ **Self-Heal Watcher Status**\n"
+                f"• Status: `{'PAUSED' if paused else 'ACTIVE (5m poll)'}`\n"
+                f"• Watermark: `{state.get('heal_last_ts') or 'belum init'}`\n"
+                f"• Heal hari ini: `{daily.get('count', 0)}` ({daily.get('date', '-')})\n"
+                f"• Perintah: `/watch on` | `/watch off` | `/heal`"
+            )
+
+    elif cmd == "/qc":
+        request_confirmation(
+            f"🛡️ **Approval DEWA QC Audit**\nRepo: `{repo_name}`\nAksi: Audit security & layout (read-only)",
+            "qc",
+            {"repo": repo_name},
+        )
+
+    elif cmd == "/schedule":
+        sub_parts = arg.split(" ", 1)
+        sub = sub_parts[0].lower() if arg else ""
+        if sub == "off":
+            state["schedule_paused"] = True
+            save_state(state)
+            send_tg("⏸️ Team work schedule di-pause.")
+        elif sub == "on":
+            state["schedule_paused"] = False
+            save_state(state)
+            send_tg("▶️ Team work schedule aktif kembali.")
+        elif sub == "run" and len(sub_parts) > 1:
+            target_id = sub_parts[1].strip()
+            found = None
+            for rname, rcfg in (CFG.get("repos") or {}).items():
+                for j in (rcfg.get("team_schedule") or {}).get("jobs") or []:
+                    if j.get("id") == target_id:
+                        found = (rname, rcfg, j)
+                        break
+            if not found:
+                send_tg(f"❌ Job `{target_id}` tidak ditemukan.\n{format_schedule_status(CFG, state)}")
+                return
+            rname, _, job = found
+            request_confirmation(
+                f"🗓️ **Konfirmasi Shift `{target_id}`**\n• Repo: `{rname}`\n• Agen: **{job['agent'].upper()}**\n• Tugas: {job.get('task', '')}",
+                "scheduled_job",
+                {"repo": rname, "job": job},
+            )
+        else:
+            send_tg(format_schedule_status(CFG, state))
 
     elif cmd == "/status":
         rp = str(resolve_repo_path(repo_cfg, os_name))
@@ -311,6 +529,16 @@ def main():
         threading.Thread(
             target=heartbeat_loop, args=(os.getenv("HEALTHCHECK_PING_URL", ""), 300), daemon=True
         ).start()
+        threading.Thread(
+            target=self_heal_loop,
+            args=(CFG, load_state, save_state, send_tg, JOB_LOCK, os_name, log_msg, request_confirmation),
+            daemon=True,
+        ).start()
+        threading.Thread(
+            target=team_schedule_loop,
+            args=(CFG, load_state, save_state, send_tg, JOB_LOCK, os_name, log_msg, request_confirmation),
+            daemon=True,
+        ).start()
 
         send_tg(f"🟢 Node Online [{os_name.upper()}] | Repo aktif: `{state['active_repo']}`")
         if state.get("interrupted_job"):
@@ -352,6 +580,14 @@ def main():
                             continue
                         if item["action"] == "replay":
                             handle_command(item["payload"]["raw"], int(time.time()), state)
+                        elif item["action"] == "scheduled_job":
+                            rname = item["payload"]["repo"]
+                            rcfg = get_repo_cfg(rname, CFG, os_name) or CFG["repos"][CFG["default_repo"]]
+                            threading.Thread(
+                                target=run_scheduled_job,
+                                args=(rname, rcfg, CFG, item["payload"]["job"], load_state(), os_name, JOB_LOCK, send_tg),
+                                daemon=True,
+                            ).start()
                         else:
                             threading.Thread(
                                 target=execute_action, args=(item["action"], item["payload"], state), daemon=True
