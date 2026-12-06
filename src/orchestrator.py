@@ -84,20 +84,55 @@ def log_msg(text: str):
         f.write(line)
 
 
+STATE_LOCK = threading.Lock()
+
+
 def load_state() -> dict:
-    if STATE_FILE.exists():
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    return {
-        "offset": 0,
-        "active_repo": CFG["default_repo"],
-        "model_tier": "free",
-        "interrupted_job": None,
-        "last_cleanup": 0,
-    }
+    with STATE_LOCK:
+        if STATE_FILE.exists():
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return {
+            "offset": 0,
+            "active_repo": CFG["default_repo"],
+            "model_tier": "free",
+            "interrupted_job": None,
+            "last_cleanup": 0,
+        }
 
 
 def save_state(state: dict):
-    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    with STATE_LOCK:
+        disk = {}
+        if STATE_FILE.exists():
+            try:
+                disk = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                disk = {}
+        merged = dict(disk)
+        merged.update(state)
+        # Preserve monotonic/background fields so stale callers never roll back state
+        merged["offset"] = max(int(disk.get("offset") or 0), int(state.get("offset") or 0))
+        merged["last_health_alert_ts"] = max(float(disk.get("last_health_alert_ts") or 0), float(state.get("last_health_alert_ts") or 0))
+        merged["heal_last_ts"] = max(str(disk.get("heal_last_ts") or ""), str(state.get("heal_last_ts") or ""))
+        cd = dict(disk.get("heal_cooldowns") or {})
+        for k, v in (state.get("heal_cooldowns") or {}).items():
+            cd[k] = max(float(cd.get(k) or 0), float(v or 0))
+        if cd:
+            merged["heal_cooldowns"] = cd
+        sr = dict(disk.get("schedule_last_run") or {})
+        for k, v in (state.get("schedule_last_run") or {}).items():
+            sr[k] = max(str(sr.get(k) or ""), str(v or ""))
+        if sr:
+            merged["schedule_last_run"] = sr
+        d_daily = disk.get("heal_daily") or {}
+        s_daily = state.get("heal_daily") or {}
+        if d_daily.get("date") and d_daily.get("date") == s_daily.get("date"):
+            merged["heal_daily"] = {"date": d_daily["date"], "count": max(int(d_daily.get("count") or 0), int(s_daily.get("count") or 0))}
+        elif str(d_daily.get("date") or "") > str(s_daily.get("date") or ""):
+            merged["heal_daily"] = d_daily
+        tmp = STATE_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+        os.replace(tmp, STATE_FILE)
 
 
 def tg_call(method: str, payload: dict) -> dict:
