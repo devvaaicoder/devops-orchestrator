@@ -161,7 +161,7 @@ def team_schedule_loop(cfg: dict, load_state_fn, save_state_fn, send_tg_fn, job_
                                     summary,
                                     "scheduled_job",
                                     {"repo": repo_name, "job": job},
-                                    expiry_sec=1800,
+                                    expiry_sec=21600,
                                 )
                                 log_fn(f"[schedule:{repo_name}:{job['id']}] awaiting Telegram approval")
                             else:

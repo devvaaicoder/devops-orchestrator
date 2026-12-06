@@ -118,15 +118,12 @@ def fetch_new_errors(repo_cfg: dict, os_name: str, since_ts: str) -> tuple[bool,
 
 def check_endpoints_health(repo_cfg: dict) -> list[str]:
     alerts = []
-    dns_failures = 0
-    checked = 0
     for label, key in (("Worker", "health_url"), ("Render Elixir", "render_health_url")):
         url = repo_cfg.get(key, "")
         if not url:
             continue
-        checked += 1
         last_err = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "clubsnight-healthcheck/1.0"})
                 with urllib.request.urlopen(req, timeout=18) as r:
@@ -136,15 +133,13 @@ def check_endpoints_health(repo_cfg: dict) -> list[str]:
                     last_err = f"HTTP {r.status}"
             except Exception as e:
                 last_err = str(e)
-            if attempt == 0:
-                time.sleep(3)
+            if attempt < 2:
+                time.sleep(4)
         if last_err:
-            if "Errno -2" in last_err or "Errno -3" in last_err or "Name or service not known" in last_err:
-                dns_failures += 1
+            # Local DNS failure (laptop sleep/wake or hotspot reconnect), not server outage
+            if any(k in last_err for k in ("Errno -2", "Errno -3", "Name or service not known", "Temporary failure in name resolution")):
+                continue
             alerts.append(f"{label} ({url}) UNREACHABLE: {last_err}")
-    # If all endpoints fail with local DNS error, laptop internet/hotspot is down (not server outage)
-    if checked > 0 and dns_failures == checked:
-        return []
     return alerts
 
 
@@ -502,7 +497,7 @@ def run_self_heal_cycle(
                 "errors": target_errs[-5:],
                 "auto_deploy": bool(sh_cfg.get("auto_deploy", True)),
             },
-            expiry_sec=1800,
+            expiry_sec=21600,
         )
         return f"Menunggu konfirmasi Telegram untuk `{target_sig}` ({owner_agent}/{category})."
 

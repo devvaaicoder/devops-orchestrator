@@ -150,8 +150,8 @@ def request_confirmation(summary: str, action_type: str, payload: dict, expiry_s
         {"text": "✅ Ya, Jalankan", "callback_data": f"ok:{token}"},
         {"text": "❌ Batal", "callback_data": f"no:{token}"},
     ]]
-    mins = max(1, ttl // 60)
-    send_tg(f"{summary}\n\n⏳ Konfirmasi berlaku {mins} menit.", buttons=buttons)
+    ttl_label = f"{ttl // 3600} jam" if ttl >= 3600 and ttl % 3600 == 0 else f"{max(1, ttl // 60)} menit"
+    send_tg(f"{summary}\n\n⏳ Konfirmasi berlaku {ttl_label}.", buttons=buttons)
 
 
 def execute_action(action: str, payload: dict, state: dict):
@@ -573,7 +573,7 @@ def main():
                         decision, token = cb["data"].split(":", 1)
                         item = PENDING_CONFIRMS.pop(token, None)
                         if not item or time.time() > item["expires_at"]:
-                            send_tg("⌛ Konfirmasi sudah kedaluwarsa (> 2 menit).")
+                            send_tg("⌛ Konfirmasi sudah kedaluwarsa. Kirim ulang perintah (mis. `/heal` atau `/schedule`) jika masih dibutuhkan.")
                             continue
                         if decision == "no":
                             send_tg("❌ Dibatalkan.")
