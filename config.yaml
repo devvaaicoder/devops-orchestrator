@@ -24,8 +24,8 @@ repos:
     d1_prod: clubsnight-db-v2
     d1_staging: clubsnight-db-staging
     health_url: https://clubsnight-fullstack.clubsnight.workers.dev/api/health
-    render_hook_env: RENDER_DEPLOY_HOOK_CLUBSNIGHT
-    render_health_url: https://clubsnight-api.onrender.com/health
+    render_hook_env: RENDER_DEPLOY_HOOK_CLUBSNIGHT_9MOI
+    render_health_url: https://clubsnight-api-9moi.onrender.com/health
     protected:
       - wrangler.toml
       - backend/wrangler.toml
@@ -55,7 +55,7 @@ repos:
     self_heal:
       enabled: true
       poll_interval_sec: 120
-      auto_deploy: true
+      auto_deploy: false
       cooldown_sec: 3600
       max_daily_heals: 12
       d1_table: client_errors

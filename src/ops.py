@@ -242,6 +242,11 @@ def op_migrate(repo_name: str, repo_cfg: dict, os_name: str) -> tuple[bool, str]
 
 
 def op_release(repo_name: str, repo_cfg: dict, os_name: str) -> tuple[bool, str]:
+    hook_env = repo_cfg.get("render_hook_env", "")
+    hook_url = os.getenv(hook_env, "") if hook_env else ""
+    if hook_env and not hook_url:
+        return False, f"❌ Render deploy hook `{hook_env}` belum dikonfigurasi. Migrasi dan deploy tidak dijalankan."
+
     repo_path = resolve_repo_path(repo_cfg, os_name)
     wrangler_path = resolve_wrangler_path(repo_cfg, os_name)
     _, branch = run_shell("git rev-parse --abbrev-ref HEAD", repo_path, timeout=20)
@@ -256,8 +261,6 @@ def op_release(repo_name: str, repo_cfg: dict, os_name: str) -> tuple[bool, str]
     if not ok_mig:
         return False, mig_msg
 
-    hook_env = repo_cfg.get("render_hook_env", "")
-    hook_url = os.getenv(hook_env, "") if hook_env else ""
     if hook_url:
         try:
             urllib.request.urlopen(urllib.request.Request(hook_url, method="POST"), timeout=20)
