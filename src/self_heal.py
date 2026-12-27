@@ -193,6 +193,11 @@ def _revert_disallowed_luicy(repo_path: Path) -> list[str]:
     return blocked
 
 
+def self_heal_auto_deploy_allowed(repo_cfg: dict, requested: bool = False) -> bool:
+    """Check the current explicit opt-in as well as the approved request."""
+    return requested is True and (repo_cfg.get("self_heal") or {}).get("auto_deploy") is True
+
+
 def heal_error_group(
     repo_name: str,
     repo_cfg: dict,
@@ -316,7 +321,8 @@ def heal_error_group(
             )
             return False, "dewa_qc_failed"
 
-        if not auto_deploy:
+        # A stale Telegram confirmation must not override the current config.
+        if not self_heal_auto_deploy_allowed(repo_cfg, auto_deploy):
             run_shell(f"git push -u origin {branch}", repo_path, timeout=90)
             send_tg_fn(
                 f"✅ **Self-Heal siap di `{branch}`** (DEWA QC PASS)\n"
@@ -495,7 +501,7 @@ def run_self_heal_cycle(
                 "category": category,
                 "owner_agent": owner_agent,
                 "errors": target_errs[-5:],
-                "auto_deploy": bool(sh_cfg.get("auto_deploy", True)),
+                "auto_deploy": self_heal_auto_deploy_allowed(repo_cfg, True),
             },
             expiry_sec=21600,
         )
@@ -525,7 +531,7 @@ def run_self_heal_cycle(
             category=category,
             owner_agent=owner_agent,
             errors=target_errs,
-            auto_deploy=bool(sh_cfg.get("auto_deploy", True)),
+            auto_deploy=self_heal_auto_deploy_allowed(repo_cfg, True),
             send_tg_fn=send_tg_fn,
         )
         return f"Self-heal `{target_sig}` ({owner_agent}/{category}): {status} (ok={ok})"
