@@ -42,7 +42,7 @@ from system_guard import (
     trigger_os_reboot,
     weekly_cleanup,
 )
-from self_heal import heal_error_group, run_self_heal_cycle, self_heal_loop
+from self_heal import heal_error_group, run_self_heal_cycle, self_heal_loop, self_heal_auto_deploy_allowed
 from team_scheduler import format_schedule_status, run_scheduled_job, team_schedule_loop
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -298,7 +298,7 @@ def execute_action(action: str, payload: dict, state: dict):
                 category=payload["category"],
                 owner_agent=payload["owner_agent"],
                 errors=payload["errors"],
-                auto_deploy=bool(payload.get("auto_deploy", True)),
+                auto_deploy=self_heal_auto_deploy_allowed(repo_cfg, payload.get("auto_deploy", False)),
                 send_tg_fn=send_tg,
             )
     except Exception as e:
